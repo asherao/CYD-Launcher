@@ -27,7 +27,7 @@
 #include <time.h>
 #include <math.h>
 
-#define FW_VERSION "1.11"
+#define FW_VERSION "1.12"
 #define SD_CS_PIN 5
 // v1.2: web uploads stream to this staging file first (the Binary field is
 // the FIRST form field now, so name/version/folder are not parsed until
@@ -1532,7 +1532,8 @@ void finishScan(int n) {
 }
 
 // ============================================================================
-//  Launch: sanity check (feature 1), streak bookkeeping (feature 2), copy
+//  Launch: sanity check (feature 1), launch bookkeeping (feature 2 -- the
+//  failed verdict itself is made at the next boot, see evaluateReturn()), copy
 //  SD -> next OTA partition via Update, reboot. Restart returns to the
 //  launcher via OTA rollback (see README -- it is NOT guaranteed if the
 //  launched app marks itself valid or does its own OTA).
@@ -1564,18 +1565,23 @@ void launchApp(int idx) {
     showMessage("Invalid .bin", body, SCR_MENU);
     return;
   }
-  // Feature 2: streak bookkeeping. Repeated launches of the same app that
-  // keep coming back to the launcher (>= 3) mark it as failed.
+  // Feature 2 (fixed in v1.12): a launch only RECORDS itself here -- when
+  // it happened (NTP epoch, 0 if the clock was not synced yet) and that a
+  // return is now expected. Whether the app actually failed is judged at
+  // the NEXT boot by evaluateReturn(): only a QUICK return (back within
+  // about 2 minutes) counts against the app, and 3 quick returns in a row
+  // mark it "! failed"; a long run clears the count. Before v1.12 the
+  // count was bumped at launch time, so launching the same app three
+  // times in a row across perfectly healthy uses marked it failed.
   // v1.7: the same NVS session also records recency -- the persisted
   // launch counter, this app's last-launch value, and the lastAppFolder
   // global behind the menu's "last" marker and the Recent sort.
   {
     prefs.begin("launcher", false);
-    String last = prefs.getString("lastApp", "");
-    int streak = (last == a.folder) ? prefs.getInt("streak", 0) + 1 : 1;
     prefs.putString("lastApp", a.folder);
-    prefs.putInt("streak", streak);
     prefs.putInt("expectRet", 1);
+    time_t lt = time(nullptr);
+    prefs.putInt("launchEpoch", lt > 1700000000 ? (int)lt : 0);
     launchCounter++;
     prefs.putInt("lcCtr", (int)launchCounter);
     prefs.end();
@@ -1583,7 +1589,6 @@ void launchApp(int idx) {
     lastAppFolder[sizeof(lastAppFolder) - 1] = 0;
     setLastLaunch(a.folder, launchCounter);
     a.lastLaunch = launchCounter;
-    if (streak >= 3) { setFailedFlag(a.folder, true); a.failed = true; }
   }
   screenState = SCR_LAUNCHING;
   drawLaunching(a.name, 0);
@@ -2066,7 +2071,12 @@ void finalizeUpload() {
   if (mf) {
     char line[80];
     snprintf(line, sizeof(line), "name=%s\n", upName); mf.write((uint8_t *)line, strlen(line));
-    snprintf(line, sizeof(line), "version=%s\n", upVersion); mf.write((uint8_t *)line, strlen(line));
+    // v1.12: an empty version writes NO version line at all -- so leaving
+    // the Version field blank on the Replace form CLEARS the app's
+    // version instead of keeping the old one.
+    if (upVersion[0]) {
+      snprintf(line, sizeof(line), "version=%s\n", upVersion); mf.write((uint8_t *)line, strlen(line));
+    }
     mf.close();
   }
   setFailedFlag(upFolder, false);   // replaced app: clear failed flag
@@ -2173,7 +2183,7 @@ void handleReplaceForm() {
   h += "<form class='upload-form' method='POST' action='/replace?app="; h += folder;
   h += "' enctype='multipart/form-data'>"
        "<label>Binary (.bin)</label><input type='file' name='file'>"
-       "<label>Version</label><input name='version'>"
+       "<label>Version (leave blank to clear the version)</label><input name='version'>"
        "<input type='hidden' name='pin'>"
        "<div class='upstat'></div>"
        "<input type='submit' value='Replace'></form>"
@@ -2611,6 +2621,47 @@ void handleTouch(int x, int y) {
   }
 }
 
+// Feature 2 (v1.12): judge the PREVIOUS app's run, once per boot. A launch
+// recorded expectRet + the launch epoch (see launchApp). If the launcher
+// is back within ~2 minutes of that launch, the app almost certainly
+// bounced (crashed or never really ran): count a quick return, and 3 in a
+// row for the same app set its "! failed" flag. If it was away longer,
+// the app genuinely ran: clear the count, and clear a stale failed flag
+// too -- a healthy long run rehabilitates the app. When either timestamp
+// is unusable (clock never synced), nothing is counted either way.
+void evaluateReturn() {
+  prefs.begin("launcher", false);
+  if (!prefs.getInt("expectRet", 0)) { prefs.end(); return; }
+  String lastApp = prefs.getString("lastApp", "");
+  int launchEpoch = prefs.getInt("launchEpoch", 0);
+  prefs.putInt("expectRet", 0);
+  // NTP may need a moment after the WiFi join; give it up to ~4 s, but
+  // only when there is a timestamp worth comparing against.
+  if (launchEpoch > 0 && wifiConnected) {
+    for (int i = 0; i < 20 && time(nullptr) < 1700000000; i++) delay(200);
+  }
+  time_t now = time(nullptr);
+  if (launchEpoch > 0 && now > 1700000000 && lastApp.length()) {
+    long gap = (long)now - (long)launchEpoch;
+    String streakApp = prefs.getString("streakApp", "");
+    int streak = prefs.getInt("streak", 0);
+    if (gap > 120) {                       // long run: healthy
+      if (streakApp == lastApp) { prefs.putInt("streak", 0); }
+      prefs.end();
+      setFailedFlag(lastApp.c_str(), false);
+      return;
+    }
+    // Quick return: count it against this app.
+    streak = (streakApp == lastApp) ? streak + 1 : 1;
+    prefs.putString("streakApp", lastApp);
+    prefs.putInt("streak", streak);
+    prefs.end();
+    if (streak >= 3) setFailedFlag(lastApp.c_str(), true);
+    return;
+  }
+  prefs.end();
+}
+
 // ============================================================================
 //  setup / loop
 // ============================================================================
@@ -2691,6 +2742,7 @@ void setup() {
     tft.setCursor(10, 120); tft.print("Connecting WiFi...");
     connectSavedWifi();
   }
+  evaluateReturn();   // v1.12: judge the previous app's run (feature 2)
   lastTouchMs = millis();
   needRedraw = true;
 }

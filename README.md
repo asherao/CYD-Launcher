@@ -70,8 +70,12 @@ and `/snippet.txt`) so you can copy it from the device itself.
   the reason on screen; nothing is flashed. The same check runs on web
   uploads, and the web page has a **Check all bins** action that re-tests
   every app on the card.
-- **Failed-launch flag** — an app that comes back to the launcher 3 times
-  in a row is marked `! failed` in the menu. Replacing it clears the flag.
+- **Failed-launch flag** — an app that comes back to the launcher
+  *quickly* (within about 2 minutes of launching) 3 times in a row is
+  marked `! failed` in the menu: it is bouncing, not running. An app
+  that stays away longer has genuinely run, which clears the count —
+  and a long run also clears an existing flag. Replacing the app clears
+  the flag too.
 - **Web management UI** at `http://cyd-launcher.local` (mDNS; the device
   name — and therefore the address — can be changed on the web page):
   upload, replace, delete, rename, reorder, and download/backup apps,
@@ -164,6 +168,13 @@ screen appears, hold BOOT for ~1.5 s to start calibration.
 
 ## Changelog
 
+- **1.12** — Failed-flag fix: launches no longer count against an app
+  just for being launched. The verdict is made at the next boot from
+  how long the app was actually away — only returns within about
+  2 minutes count, 3 quick returns in a row mark the app `! failed`,
+  and a long run clears the count and any stale flag. Also: leaving
+  the Version field blank on the web Replace form now clears the
+  app's version (no version line is written to its meta.txt).
 - **1.11** — Web security hardening: wrong-PIN lockout (5 guesses, only
   a power reset clears it, shown on the CYD as `PIN LOCKED`); the
   browser cookie now holds a random 30-minute session token instead of
