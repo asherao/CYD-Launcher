@@ -27,7 +27,7 @@
 #include <time.h>
 #include <math.h>
 
-#define FW_VERSION "1.10"
+#define FW_VERSION "1.11"
 #define SD_CS_PIN 5
 // v1.2: web uploads stream to this staging file first (the Binary field is
 // the FIRST form field now, so name/version/folder are not parsed until
@@ -150,6 +150,14 @@ char deviceName[25] = "CYD-Launcher";   // shown as the front-page title
 char mdnsHost[25] = "cyd-launcher";     // derived from deviceName
 
 char sessionPin[8] = "";
+// v1.11 web security: the browser cookie holds a RANDOM SESSION TOKEN,
+// never the PIN itself. A token lives 30 minutes. Wrong-PIN guesses are
+// counted; at 5 the web locks, and ONLY a power reset clears the lock
+// (the state is RAM-only on purpose -- it is never written to NVS).
+char sessionToken[20] = "";
+unsigned long tokenIssuedMs = 0;
+int pinFailCount = 0;
+bool pinLocked = false;
 int sessionUploads = 0;
 
 int brightnessPct = 100;          // 100 / 70 / 40
@@ -173,16 +181,15 @@ bool upFileSeen = false;          // a file upload actually started
 char upReplaceFolder[40] = "";    // replace target, from the ?app= URL arg
 
 // Self-update state
-bool selfRebootPending = false;
-unsigned long selfRebootAt = 0;
-bool selfUpdateBad = false;
-bool selfFirstChunk = true;
+// v1.11: launcher self-update over the web was REMOVED at the user's
+// direction -- updating the Launcher itself is done physically, over USB.
 
 // v1.1 uploading overlay: flags/counters are set ONLY inside web upload
 // callbacks (no TFT calls there); loop() draws the overlay from these.
 bool upActive = false;
 char upOverlayName[48] = "";
 unsigned long upOverlayMs = 0;
+bool upOverlayReset = true;   // v1.11: next drawUploading() paints the statics once
 
 // QR code for http://cyd-launcher.local -- 25x25 modules, no quiet zone.
 // '1' = dark module. Quiet zone (4 modules) is added when drawing.
@@ -297,9 +304,6 @@ void handleCheckAll();
 void handleRenameDevice();
 void handleHoldSetting();
 const char *holdLabel(int ms);
-void handleSelfGet();
-void handleSelfPost();
-void handleSelfFile();
 void setupServer();
 void kbHitTest(int x, int y);
 void handleMenuTap(int x, int y);
@@ -649,12 +653,14 @@ void drawHeader(const char *title) {
     // so it is TRUNCATED in font 2 to whatever room the chosen right side
     // leaves -- a long custom name can no longer run under the PIN/IP.
     tft.setTextFont(2);
-    String right = String("PIN ") + sessionPin;
-    if (wifiConnected) {
+    // v1.11: when the web is PIN-locked, the banner says so instead of
+    // showing the PIN -- the lock clears only on a power reset.
+    String right = pinLocked ? String("PIN LOCKED") : String("PIN ") + sessionPin;
+    if (!pinLocked && wifiConnected) {
       String withIp = right + "  " + WiFi.localIP().toString();
       // Keep the IP only if at least ~56 px remain for the title.
       if (tft.textWidth(withIp) + 56 + 18 <= SCR_W) right = withIp;
-    } else {
+    } else if (!pinLocked) {
       String withWifi = right + "  WiFi --";
       if (tft.textWidth(withWifi) + 56 + 18 <= SCR_W) right = withWifi;
     }
@@ -1113,19 +1119,41 @@ void drawUploadInfo() {
 // and the overlay never appeared.) Indeterminate bar (total size isn't
 // known here).
 void drawUploading() {
-  tft.fillScreen(COL_BG);
-  printCentered(84, "Uploading", 4, COL_TEXT, COL_BG);
-  printCenteredFit(116, upOverlayName, COL_TEXT, COL_BG);
-  char kb[32];
-  snprintf(kb, sizeof(kb), "%lu KB received", (unsigned long)(upBytes / 1024));
-  printCentered(150, kb, 2, COL_DIM, COL_BG);
+  // v1.11 DIFFERENTIAL redraw (same fix as the Launching screen in
+  // v1.9): this used to fillScreen on every call -- several times a
+  // second for the whole transfer -- which flashed badly. The statics
+  // now paint ONCE per upload (upOverlayReset, set at upload start);
+  // after that only the KB band repaints when the number changes, and
+  // the animation block erases/redraws only itself.
+  static unsigned long lastKb = 0xFFFFFFFFUL;
+  static int lastPos = -1;
   int trackX = 10, trackW = SCR_W - 20;
-  tft.drawRect(trackX, 182, trackW, 16, COL_SEP);
   int blockW = 56;
   int travel = trackW - blockW - 4;
+  if (upOverlayReset) {
+    upOverlayReset = false;
+    tft.fillScreen(COL_BG);
+    printCentered(84, "Uploading", 4, COL_TEXT, COL_BG);
+    printCenteredFit(116, upOverlayName, COL_TEXT, COL_BG);
+    tft.drawRect(trackX, 182, trackW, 16, COL_SEP);
+    printCentered(216, "Do not power off.", 2, COL_DIM, COL_BG);
+    lastKb = 0xFFFFFFFFUL;
+    lastPos = -1;
+  }
+  unsigned long kb = upBytes / 1024;
+  if (kb != lastKb) {
+    lastKb = kb;
+    tft.fillRect(0, 150, SCR_W, 16, COL_BG);   // clear only the KB band
+    char kbs[32];
+    snprintf(kbs, sizeof(kbs), "%lu KB received", kb);
+    printCentered(150, kbs, 2, COL_DIM, COL_BG);
+  }
   int pos = (int)((millis() % 1200UL) * (unsigned long)travel / 1200UL);
-  tft.fillRect(trackX + 2 + pos, 184, blockW, 12, COL_ACCENT);
-  printCentered(216, "Do not power off.", 2, COL_DIM, COL_BG);
+  if (pos != lastPos) {
+    if (lastPos >= 0) tft.fillRect(trackX + 2 + lastPos, 184, blockW, 12, COL_BG);
+    tft.fillRect(trackX + 2 + pos, 184, blockW, 12, COL_ACCENT);
+    lastPos = pos;
+  }
 }
 
 // Throttled overlay refresh, safe to call from upload chunk callbacks
@@ -1598,7 +1626,11 @@ void launchApp(int idx) {
 // PIN check (feature 9): the form field OR the lpin cookie set by the
 // top-banner PIN form (/setpin) -- either must match the session PIN.
 bool pinCookieOk() {
-  if (sessionPin[0] == 0) return false;
+  // v1.11: the cookie holds the random session TOKEN (never the PIN),
+  // it dies with a lockout, and it expires 30 minutes after issue.
+  if (pinLocked) return false;
+  if (sessionToken[0] == 0) return false;
+  if (millis() - tokenIssuedMs > 1800000UL) return false;
   String c = server.header("Cookie");
   int i = c.indexOf("lpin=");
   if (i < 0) return false;
@@ -1606,12 +1638,13 @@ bool pinCookieOk() {
   int semi = v.indexOf(';');
   if (semi >= 0) v = v.substring(0, semi);
   v.trim();
-  return v == sessionPin;
+  return v == sessionToken;
 }
 
 bool pinOk() {
+  if (pinLocked) return false;
   if (sessionPin[0] == 0) return false;
-  if (server.arg("pin") == sessionPin) return true;
+  if (server.arg("pin") == sessionPin) { pinFailCount = 0; return true; }
   return pinCookieOk();
 }
 
@@ -1619,15 +1652,21 @@ bool pinOk() {
 // back to the app list. Works with zero JavaScript.
 void handleSetPin() {
   String p = server.arg("pin");
-  if (sessionPin[0] && p == sessionPin) {
-    String ck = String("lpin=") + sessionPin + "; Path=/";
+  if (!pinLocked && sessionPin[0] && p == sessionPin) {
+    pinFailCount = 0;
+    // v1.11: issue a random session token -- the cookie carries the
+    // token, never the PIN, and it expires after 30 minutes.
+    snprintf(sessionToken, sizeof(sessionToken), "%08x%08x",
+             (unsigned)esp_random(), (unsigned)esp_random());
+    tokenIssuedMs = millis();
+    String ck = String("lpin=") + sessionToken + "; Path=/; Max-Age=1800";
     server.sendHeader("Set-Cookie", ck.c_str());
     // v1.9: say so -- a visible "Connected" page instead of a silent
     // redirect back, so the user knows the PIN was accepted.
     String h;
     webPageHead(h, "Connected");
     h += "<div class='card'><h2>Connected</h2>"
-         "<p class='ok'>PIN accepted. This browser can now upload and manage apps.</p>"
+         "<p class='ok'>PIN accepted. This browser can now upload and manage apps for the next 30 minutes.</p>"
          "<p><a href='/'>Continue</a></p></div>";
     webPageFoot(h);
     server.send(200, "text/html", h);
@@ -1676,8 +1715,12 @@ void webPageHead(String &h, const char *title) {
        "<form method='POST' action='/setpin' class='pinrow'>"
        "<input id='pinTop' name='pin' inputmode='numeric' autocomplete='off' "
        "placeholder='PIN (from CYD front page)'";
-  if (pinCookieOk()) { h += " value='"; h += sessionPin; h += "'"; }
-  h += "><input type='submit' value='Set PIN'></form></header>";
+  // v1.11: the PIN is NEVER pre-filled into the page (it used to be,
+  // whenever the cookie was valid). A green Connected marker shows the
+  // session state instead.
+  h += "><input type='submit' value='Set PIN'></form>";
+  if (pinCookieOk()) h += "<span class='ok'>Connected</span>";
+  h += "</header>";
 }
 
 void webPageFoot(String &h) {
@@ -1727,13 +1770,28 @@ void sendBackToRoot() {
 }
 
 void sendPinError() {
+  // v1.11: count GUESSES -- requests that actually supplied a wrong PIN.
+  // Requests with no PIN supplied (e.g. a form sent after the 30-minute
+  // token expired) are not guesses and never count. At 5 guesses the web
+  // locks; only a power reset clears it (pinLocked is RAM-only).
+  if (!pinLocked && sessionPin[0]) {
+    String p = server.arg("pin");
+    if (p.length() && !(p == sessionPin)) {
+      pinFailCount++;
+      if (pinFailCount >= 5) pinLocked = true;
+    }
+  }
   String h;
   webPageHead(h, "PIN needed");
   h += "<div class='card'>";
-  if (sessionPin[0] == 0)
+  if (pinLocked)
+    h += "<p class='err'>Too many wrong PIN attempts -- web access is LOCKED. Only a power reset of the CYD clears this.</p>";
+  else if (sessionPin[0] == 0)
     h += "<p class='err'>No PIN is set on the device yet. Restart the CYD -- the PIN appears in small text at the top of its front page.</p>";
-  else
-    h += "<p class='err'>Wrong PIN. The PIN is in small text at the top of the CYD's front page (and big on its Upload page). Enter it in the banner at the top of this page (tap Set PIN), then try again.</p>";
+  else {
+    h += "<p class='err'>Wrong PIN, or your connection expired (30 minutes). The PIN is in small text at the top of the CYD's front page (and big on its Upload page). Enter it in the banner at the top of this page (tap Set PIN), then try again.</p>";
+    if (pinFailCount > 0) { h += "<p class='warn'>Wrong guesses so far: "; h += String(pinFailCount); h += " of 5 -- at 5 the web locks until the CYD is power-reset.</p>"; }
+  }
   h += "<p><a href='/'>Back</a></p></div>";
   webPageFoot(h);
   server.send(403, "text/html", h);
@@ -1824,9 +1882,11 @@ void handleRoot() {
        "<p>Apps launched from here need the return snippet pasted in, so a "
        "power cycle comes back to the Launcher. <a href='/snippet'>View the snippet</a> "
        "(or <a href='/snippet.txt'>plain text</a> to copy).</p></div>";
-  // Launcher self-update (feature 8)
+  // v1.11: the Launcher itself is updated physically (USB) only -- there
+  // is deliberately no web self-update.
   h += "<div class='card'><h3>Update CYD-Launcher itself</h3>"
-       "<p><a href='/selfupdate'>Open the launcher update page</a> (asks for confirmation first).</p></div>";
+       "<p class='dim'>Launcher updates are done over USB from the Arduino IDE -- "
+       "there is no web update for the Launcher itself, on purpose.</p></div>";
   // SD info (feature 6)
   h += "<div class='card'><p class='dim'>SD: total "; h += String((int)(SD.totalBytes() / 1048576));
   h += " MB, used "; h += String((int)(SD.usedBytes() / 1048576));
@@ -1975,6 +2035,7 @@ void beginStagedUpload(bool replace) {
   else strncpy(upOverlayName, replace ? "app" : "new app", sizeof(upOverlayName) - 1);
   upOverlayName[sizeof(upOverlayName) - 1] = 0;
   upActive = true;
+  upOverlayReset = true;   // v1.11: the overlay's statics paint once per upload
   upOverlayMs = 0;   // v1.5: first chunk draws the overlay immediately
   // Fresh staging file (also clears any abandoned previous upload).
   if (SD.exists(STAGING_PATH)) SD.remove(STAGING_PATH);
@@ -2292,62 +2353,6 @@ void handleHoldSetting() {
   sendBackToRoot();
 }
 
-void handleSelfGet() {
-  String h; webPageHead(h, "Update CYD-Launcher?");
-  h += "<div class='card'><p class='warn'>This replaces the LAUNCHER itself (not an app). "
-       "If the new binary is bad, recovery is reflashing the launcher over USB.</p>"
-       "<form class='upload-form' method='POST' action='/selfupdate' enctype='multipart/form-data'>"
-       "<label>Binary (.bin)</label><input type='file' name='file'>"
-       "<input type='hidden' name='pin'>"
-       "<div class='upstat'></div>"
-       "<input class='danger' type='submit' value='Update launcher'></form>"
-       "<p><a href='/'>Cancel</a></p></div>";
-  webPageFoot(h);
-  server.send(200, "text/html", h);
-}
-
-void handleSelfFile() {
-  HTTPUpload &u = server.upload();
-  if (u.status == UPLOAD_FILE_START) {
-    selfUpdateBad = false;
-    selfFirstChunk = true;
-    // v1.1: device uploading overlay (flags/counters only).
-    upBytes = 0;
-    strcpy(upOverlayName, "CYD-Launcher");
-    upActive = true;
-    upOverlayMs = 0;   // v1.5: first chunk draws the overlay immediately
-    if (!Update.begin(UPDATE_SIZE_UNKNOWN)) selfUpdateBad = true;
-  } else if (u.status == UPLOAD_FILE_WRITE) {
-    if (selfFirstChunk && u.currentSize > 0 && u.buf[0] != 0xE9) { selfUpdateBad = true; Update.abort(); }
-    selfFirstChunk = false;
-    if (!selfUpdateBad) { Update.write(u.buf, u.currentSize); upBytes += u.currentSize; maybeDrawUploadOverlay(); }
-  } else if (u.status == UPLOAD_FILE_END) {
-    upActive = false; needRedraw = true;
-  } else if (u.status == UPLOAD_FILE_ABORTED) {
-    upActive = false; needRedraw = true;
-    Update.abort();
-  }
-}
-
-void handleSelfPost() {
-  if (!pinOk()) { Update.abort(); sendPinError(); return; }
-  String h;
-  if (!selfUpdateBad && Update.end(true)) {
-    webPageHead(h, "Launcher updating");
-    h += "<div class='card'><p>Update written. The device will reboot in 3 seconds.</p></div>";
-    webPageFoot(h);
-    server.send(200, "text/html", h);
-    server.handleClient();
-    selfRebootPending = true;
-    selfRebootAt = millis() + 3000;
-  } else {
-    webPageHead(h, "Launcher update failed");
-    h += "<div class='card'><p class='err'>"; h += Update.errorString(); h += "</p><p><a href='/'>Back</a></p></div>";
-    webPageFoot(h);
-    server.send(400, "text/html", h);
-  }
-}
-
 void setupServer() {
   const char *hdrs[] = {"Cookie"};
   server.collectHeaders(hdrs, 1);   // needed for the lpin cookie (feature 9)
@@ -2367,8 +2372,7 @@ void setupServer() {
   server.on("/checkall", HTTP_GET, handleCheckAll);
   server.on("/renamedevice", HTTP_POST, handleRenameDevice);
   server.on("/holdsetting", HTTP_POST, handleHoldSetting);
-  server.on("/selfupdate", HTTP_GET, handleSelfGet);
-  server.on("/selfupdate", HTTP_POST, handleSelfPost, handleSelfFile);
+  // (No /selfupdate route -- v1.11: the Launcher updates over USB only.)
 }
 
 // ============================================================================
@@ -2693,7 +2697,6 @@ void setup() {
 
 void loop() {
   if (serverStarted) server.handleClient();
-  if (selfRebootPending && millis() >= selfRebootAt) { delay(100); ESP.restart(); }
 
   // Touch (v1.4): the screen never sleeps, and a tap gets up to 250 ms of
   // sampling retries. Previously a single instant readTouch() attempt could

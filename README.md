@@ -75,13 +75,18 @@ and `/snippet.txt`) so you can copy it from the device itself.
 - **Web management UI** at `http://cyd-launcher.local` (mDNS; the device
   name — and therefore the address — can be changed on the web page):
   upload, replace, delete, rename, reorder, and download/backup apps,
-  SD-card info, and a launcher self-update form. Destructive actions use
-  server-side confirm pages.
-- **Upload PIN** — a random 4-digit PIN is generated at each boot and
-  shown in small text at the top of the device's front page (and big on
-  its Upload screen). Every web POST requires it; entering it once in the
-  web page's top banner sets a cookie, and a correct entry lands on a
-  **Connected** page so you know it worked.
+  plus SD-card info. Destructive actions use server-side confirm pages.
+  **The Launcher itself cannot be updated over the web** — updating it
+  is done physically, over USB, on purpose.
+- **Upload PIN & web security** — a random 4-digit PIN is generated at
+  each boot and shown in small text at the top of the device's front
+  page (and big on its Upload screen). Every web POST requires it.
+  Entering it once in the web page's top banner lands on a **Connected**
+  page and gives the browser a **random session token** (never the PIN
+  itself) that expires after **30 minutes**; the PIN is never written
+  into a page. **Five wrong PIN guesses lock the web entirely** — the
+  CYD's front page shows `PIN LOCKED`, and only a power reset clears
+  the lock.
 - **QR code** on the device's Upload screen links to the web UI.
 - **WiFi** — joins your home WiFi only (never starts its own AP). Scan,
   pick a network, type the password on the on-screen keyboard. Up to 6
@@ -159,6 +164,14 @@ screen appears, hold BOOT for ~1.5 s to start calibration.
 
 ## Changelog
 
+- **1.11** — Web security hardening: wrong-PIN lockout (5 guesses, only
+  a power reset clears it, shown on the CYD as `PIN LOCKED`); the
+  browser cookie now holds a random 30-minute session token instead of
+  the PIN; the PIN is no longer pre-filled into web pages (a green
+  "Connected" marker shows the session state instead); web self-update
+  of the Launcher was **removed** — Launcher updates are USB-only; and
+  the Uploading screen redraws differentially like the Launching screen
+  (no more flashing during transfers).
 - **1.10** — Hold-to-launch time is now a setting on both the CYD
   (Options) and the web page: Tap (no hold), 0.5 s, 1 s, 2 s, 3 s, or
   5 s; saved in NVS, default 3 s.
