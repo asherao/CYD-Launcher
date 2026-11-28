@@ -1,13 +1,14 @@
 // ============================================================================
-//  CYD-Launcher v1.7
+//  CYD-Launcher v1.12
 //  Board: ESP32-2432S028R (Cheap Yellow Display, 2.8" resistive, dual USB)
 //  Fixed portrait 240x320, dark text-only menu, page system (no scrolling).
 //
 //  Apps live on SD under /CYD-Launcher/<AppFolder>/app.bin (+ optional
 //  meta.txt with name= / version= lines). Tapping an app sanity-checks it,
 //  copies it into the next OTA partition with the Update library, and
-//  reboots into it. Restarting the device returns to this launcher via
-//  ESP32 OTA rollback -- see README for the honest caveats on that.
+//  reboots into it. Restarting the device returns to this launcher when
+//  the app carries the return snippet (see README -- OTA rollback does
+//  not engage on the Arduino core 2.0.17 bootloader).
 //
 //  IDE: ESP32 Dev Module, Partition Scheme "Minimal SPIFFS (1.9MB APP
 //  with OTA)" REQUIRED, ESP32 core 2.0.17, TFT_eSPI with the User_Setup
@@ -1172,7 +1173,7 @@ void maybeDrawUploadOverlay() {
 //   Page 1: [0] Brightness (value)  [1] WiFi Setup  [2] Calibrate Touch
 //           [3] Rescan SD           [4] Sort (value Name/Recent)
 //           [5] Device Name (value = current name)
-//   Page 2: [0] "CYD-Launcher v1.7" (inert)         [1] "< Top"
+//   Page 2: [0] "CYD-Launcher v" FW_VERSION (inert) [1] "< Top"
 int optionsRowCount() { return 9; }
 int optionsPages() { int p = (optionsRowCount() + ROWS_PER_PAGE - 1) / ROWS_PER_PAGE; return p < 1 ? 1 : p; }
 
