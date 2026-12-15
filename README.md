@@ -2,15 +2,17 @@
 
 An SD-card app launcher for the **ESP32-2432S028R "Cheap Yellow Display"**
 (2.8″ resistive touch, dual USB). Flash it once and it stays on the device
-permanently: power on and you get a simple portrait menu of the apps stored
+permanently: power on and you get a simple menu of the apps stored
 on the SD card. Hold an app's name to launch it; restart the device and
 you're back in the launcher.
 
 Apps are ordinary Arduino sketches compiled to `.bin` files. You upload
 them over your home WiFi from a browser — no need to pull the SD card.
 
-- Fixed portrait **240 × 320**, dark UI, **text only — no icons**
-- Paged menu, **no scrolling**: 6 rows per page, Prev / Next + page dots
+- Dark UI, **text only — no icons**; any of the four screen rotations
+  (portrait 240 × 320 by default), chosen in Options
+- Paged menu, **no scrolling**: 6 rows per page in portrait (4 in
+  landscape), Prev / Next + page dots
 - **Firm tap to launch** — launching takes a press-and-hold on an app's
   name (3 seconds by default), so an accidental touch never fires an app
   off. The hold time is a setting (Options on the device, or the web
@@ -69,7 +71,11 @@ and `/snippet.txt`) so you can copy it from the device itself.
 - **`.bin` sanity check before launch** — invalid files are rejected with
   the reason on screen; nothing is flashed. The same check runs on web
   uploads, and the web page has a **Check all bins** action that re-tests
-  every app on the card.
+  every app on the card. Since 1.15 the check also runs at scan time:
+  a bin that can never launch is marked `! bad bin` in the menu right
+  away. Web uploads only accept the Arduino IDE's exported binary —
+  the file must be named `<Sketch>.ino.bin`; bootloader, partitions
+  and merged bins are rejected before the transfer starts.
 - **Failed-launch flag** — an app that comes back to the launcher
   *quickly* (within about 2 minutes of launching) 3 times in a row is
   marked `! failed` in the menu: it is bouncing, not running. An app
@@ -88,17 +94,36 @@ and `/snippet.txt`) so you can copy it from the device itself.
   Entering it once in the web page's top banner lands on a **Connected**
   page and gives the browser a **random session token** (never the PIN
   itself) that expires after **30 minutes**; the PIN is never written
-  into a page. **Five wrong PIN guesses lock the web entirely** — the
+  into a page. Since 1.15, entering the PIN returns to the main page
+  with the accepted / incorrect result shown there inline. **Five wrong PIN guesses lock the web entirely** — the
   CYD's front page shows `PIN LOCKED`, and only a power reset clears
   the lock.
-- **QR code** on the device's Upload screen links to the web UI.
+- **QR code** on the device's Upload screen links to the web UI —
+  generated at draw time from the current device name, so it stays
+  correct after a rename.
 - **WiFi** — joins your home WiFi only (never starts its own AP). Scan,
   pick a network, type the password on the on-screen keyboard. Up to 6
-  networks saved in NVS, each saved only after a successful join.
+  networks saved, each saved only after a successful join.
+- **Settings live on the SD card** (since 1.15) — the launcher's own
+  settings (brightness, sort, hold time, rotation, device name, saved
+  networks, per-app bookkeeping) are kept in
+  `/CYD-Launcher/settings.txt` and restored from there at boot; NVS is
+  the runtime store and the fallback when no card is present. Touch
+  calibration is the exception: it stays in NVS, because it is needed
+  before the card is mounted.
+- **Wi-Fi Repair** (Options, since 1.15) — erases *only* the NVS
+  partition and restarts: the cure for the stale Wi-Fi data that can
+  make WiFi/hotspot start fail in every app, without erasing the
+  launcher or the SD card. Because settings live on SD, the repair
+  costs almost nothing.
+- **Launch log** — boots, launches, return verdicts and uploads are
+  appended to `/CYD-Launcher/log.txt` on the card, readable from the
+  web page (Launch log), so a bouncing app leaves a paper trail.
 - **Options screen** — brightness, WiFi setup, touch calibration, SD
   rescan, menu sort (**Name** — `order.txt` then alphabetical — or
   **Recent**, most recently launched first), the hold-to-launch time,
-  and the device name.
+  Wi-Fi Repair, and the device name (renamable right on the device
+  since 1.15, using the on-screen keyboard).
 - **Front-page extras** — the last-launched app is marked `last`, and the
   first empty menu slot shows the app count and free SD space.
 - **Touch calibration** — on first boot, from Options, or by holding the
@@ -168,6 +193,50 @@ screen appears, hold BOOT for ~1.5 s to start calibration.
 
 ## Changelog
 
+- **1.15** — The queued round: uploads, settings and repairs. Web
+  uploads now require the IDE's exported `<Sketch>.ino.bin` filename
+  (checked in the form and again on the device). Entering the web PIN
+  returns to the main page with the result inline instead of landing
+  on a separate Connected page. Settings are SD-first: they live in
+  `/CYD-Launcher/settings.txt` (NVS remains the runtime store and
+  the no-card fallback; calibration stays in NVS). New Options item
+  **Wi-Fi Repair** erases only the NVS partition and restarts — the
+  fix for stale Wi-Fi data — and with SD settings it costs almost
+  nothing. The Upload screen QR is generated from the current device
+  name, so it survives renames. Bins that can never launch are marked
+  `! bad bin` at scan time. A launch log (`/CYD-Launcher/log.txt`,
+  viewable on the web page) records boots, launches and return
+  verdicts. The device can be renamed on the device itself. Also
+  fixed: a leftover flag clear from before 1.12 silently defeated
+  the failed-launch verdict — quick returns are counted again.
+- **1.14** — Rotation, LED control, a proper Update page, upload abort,
+  and cross-boot. The launcher can now run in any of the four screen
+  rotations (Options → Rotation): pick one and the screen redraws in
+  the new orientation — tap "Keep this rotation" within 15 seconds or
+  it reverts on its own. Touch calibration is stored per rotation (an
+  orientation used for the first time asks for its own calibration;
+  your existing portrait calibration carries over). The on-board RGB
+  LED is now held off — it previously glowed unmanaged — with an
+  opt-in Options setting to flash it slowly during web uploads. On
+  the web side, each app's Replace link is now an Update page where
+  the name, version and .bin can all be changed in one visit (the old
+  Rename / set version card is gone). The Uploading screen gains an
+  Abort button: tap it on the CYD and the rest of the transfer is
+  discarded — nothing is installed. Finally, bootnext: if
+  `/CYD-Launcher/bootnext.txt` names an app folder, the launcher
+  boots straight into that app instead of showing the menu (the file
+  is deleted once read; anything missing or unknown falls through to
+  the menu as normal). Companion apps use this to hand over to each
+  other in one tap.
+- **1.13** — Upload honesty: the PIN is now checked when an upload
+  *starts*, not after it finishes. The web form stops you before any
+  transfer if there's no typed PIN and no live session, and the CYD
+  no longer shows its Uploading screen for a transfer that is already
+  known to be PIN-rejected — previously a replace with an expired
+  session ran the full transfer, looked successful, and silently kept
+  the old app. Also: the CYD's Uploading screen now shows a real
+  percentage and a filling bar (the form sends the file size ahead of
+  the file); without a size it falls back to the KB counter.
 - **1.12** — Failed-flag fix: launches no longer count against an app
   just for being launched. The verdict is made at the next boot from
   how long the app was actually away — only returns within about
